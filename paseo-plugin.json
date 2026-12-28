@@ -1,0 +1,12 @@
+{
+  "id": "paseo-cloud",
+  "name": "Cloud agents",
+  "description": "Run Claude Code, Codex, Grok Build and Antigravity agents in their vendors' clouds, on any of your accounts",
+  "requirements": {
+    "paseo": ">=0.18.0"
+  },
+  "media": [
+    "assets/tpui-cloud-providers.png",
+    "assets/tpui-cloud-models.png"
+  ]
+}
