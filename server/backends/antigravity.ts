@@ -2,7 +2,7 @@ import type { ProviderModel, ProviderTimelineItem } from "@getpaseo/plugin/serve
 import { toolItem } from "../items";
 import { findLimit } from "../limits";
 import { dataDir } from "../paths";
-import { assertArgument, run } from "../process";
+import { assertArgument, MAX_ARGUMENT_BYTES, run } from "../process";
 import { findDialog, openTerminal, type Terminal } from "../terminal";
 import { type Backend, type Launch, STOP, type TurnRequest, type TurnResult } from "../types";
 import { withoutCredentials } from "./claude";
@@ -22,6 +22,8 @@ export const antigravity: Backend = {
   images: "never",
   switchesModel: true,
   attaches: "again",
+  // Reserve room for `withRepository` prepended to the first remote prompt.
+  maxPromptBytes: MAX_ARGUMENT_BYTES - 4_096,
   models,
   run: turn,
 };

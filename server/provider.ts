@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { type Account, type Accounts, AUTO, accountLaunch, NoAccountError } from "./accounts";
 import { describeLimit } from "./limits";
+import { assertArgument } from "./process";
 import { readPrompt } from "./prompt";
 import { type CloudRecord, Records } from "./records";
 import { entryOf, handoffPrompt, trim } from "./transcript";
@@ -272,6 +273,11 @@ class CloudConnection implements ProviderConnection {
     try {
       session.accounts = await this.accounts.list(this.backend.family, session.config.model);
       session.models = await this.catalog(session.options.account, input.config.env);
+      if (!known) {
+        // Confirm a usable account before admitting a new cloud session or provider switch.
+        await this.accounts.pick(this.backend.family, session.options.account, null, session.config.model);
+        this.records.write(session.key, session.saved);
+      }
     } catch (error) {
       this.sessions.delete(session.id);
       throw error;
@@ -373,7 +379,8 @@ class CloudConnection implements ProviderConnection {
     }
     let message: ReturnType<typeof readPrompt>;
     try {
-      message = readPrompt(prompt.input);
+      message = readPrompt(prompt.input, this.backend.maxPromptBytes);
+      if (this.backend.maxPromptBytes !== undefined) assertArgument(message.sent);
     } catch (error) {
       refuse(error instanceof Error ? error.message : "The message can't be read.");
       return;
@@ -441,7 +448,13 @@ class CloudConnection implements ProviderConnection {
         text: message.shown,
       });
     }
-    void this.runTurn(session, turn, message ? message.sent : null, message?.images ?? [])
+    void this.runTurn(
+      session,
+      turn,
+      message ? message.sent : null,
+      message ? message.shown || message.sent : null,
+      message?.images ?? [],
+    )
       .catch((error): TurnResult => {
         if (!(error instanceof Error)) return { kind: "failed", message: "The cloud turn failed." };
         const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -460,12 +473,13 @@ class CloudConnection implements ProviderConnection {
     session: Session,
     turn: Turn,
     message: string | null,
+    shown: string | null,
     images: readonly Image[],
   ): Promise<TurnResult> {
     const { family } = this.backend;
     let earlier = session.saved.history;
-    const said = message ?? earlier.findLast((entry) => entry.role === "user")?.text ?? "";
-    if (message !== null) this.save(session, { history: trim([...earlier, { role: "user", text: message }]) });
+    const said = shown ?? message ?? earlier.findLast((entry) => entry.role === "user")?.text ?? "";
+    if (message !== null) this.save(session, { history: trim([...earlier, { role: "user", text: said }]) });
     let moves = 0;
     while (true) {
       const current = session.saved.accountId;
@@ -504,9 +518,13 @@ class CloudConnection implements ProviderConnection {
           this.item(session, item);
         },
         update: (conversation: Conversation) => {
-          const known = session.saved.conversation?.id === conversation.id;
+          const prev = session.saved.conversation;
+          const changed =
+            prev?.id !== conversation.id ||
+            prev?.url !== conversation.url ||
+            prev?.branch !== conversation.branch;
           this.save(session, { conversation });
-          if (!known) this.publishMetrics(session, account.label);
+          if (changed) this.publishMetrics(session, account.label);
         },
         ask: (question) => this.ask(session, turn, question),
       });
@@ -689,6 +707,7 @@ class CloudConnection implements ProviderConnection {
       metrics: [
         ...(label ? [{ label: "Account", value: label }] : []),
         ...(conversation ? [{ label: "Cloud session", value: conversation.url ?? conversation.id }] : []),
+        ...(conversation?.branch ? [{ label: "Branch", value: conversation.branch }] : []),
       ],
     });
   }

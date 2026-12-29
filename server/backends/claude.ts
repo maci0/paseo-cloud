@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { contentText, pick, record, text, todoItem, toolDetail, toolItem } from "../items";
 import { findLimit } from "../limits";
 import { dataDir } from "../paths";
-import { assertArgument, errorLine, run, sleep } from "../process";
+import { assertArgument, errorLine, MAX_ARGUMENT_BYTES, run, sleep } from "../process";
 import { findDialog, openTerminal } from "../terminal";
 import { type Backend, type Conversation, type Launch, STOP, type TurnRequest, type TurnResult } from "../types";
 import { capital } from "./codex";
@@ -21,6 +21,7 @@ export const claude: Backend = {
   images: "never",
   switchesModel: false,
   attaches: "rest",
+  maxPromptBytes: MAX_ARGUMENT_BYTES,
   models,
   run: turn,
 };

@@ -75,6 +75,8 @@ export interface Backend {
   switchesModel: boolean;
   /** What the CLI shows of a turn it didn't start: all of it again, only the rest, or nothing. */
   attaches: "again" | "rest" | "never";
+  /** Maximum UTF-8 bytes accepted for a single prompt argument, when the CLI takes it on argv. */
+  maxPromptBytes?: number;
   models(launch: Launch): Promise<ProviderModel[]>;
   run(turn: TurnRequest): Promise<TurnResult>;
 }

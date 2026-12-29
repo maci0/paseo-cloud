@@ -404,3 +404,122 @@ test("an unfinished step is closed with its turn", async () => {
     item: { status: "canceled" },
   });
 });
+
+test("opening a new session fails before committing when no cloud account can run", async () => {
+  await writeFile(
+    join(directory, "state.json"),
+    JSON.stringify({
+      version: 1,
+      defaults: {},
+      accounts: [
+        {
+          id: "one",
+          label: "ONE",
+          family: "grok",
+          auth: "subscription",
+          home: "/homes/one",
+          signedIn: false,
+          disabled: false,
+        },
+      ],
+    }),
+  );
+  const provider = createCloudProvider(
+    {
+      family: "grok",
+      id: "test-cloud",
+      label: "Test Cloud",
+      description: "",
+      icon: "",
+      command: "test",
+      docsUrl: "https://example.com",
+      images: "follow-up",
+      switchesModel: false,
+      attaches: "again",
+      models: async () => [{ id: "m1", label: "M1", isDefault: true }],
+      run: async () => done,
+    },
+    new Accounts(() => directory),
+    records(),
+  );
+  const connection = await provider.connect({
+    versions: [1],
+    capabilities: ["prompt.message", "session.persistence"],
+    launch: { command: "test", args: [], env: { PATH: "/bin" } },
+  } as never);
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  await connection.send({
+    type: "session.open",
+    requestId: "open-no-acct",
+    sessionId: "s-no-acct",
+    config: { cwd: "/repo", env: {}, settings: {}, mcpServers: {}, persist: true },
+    history: "skip",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(events.find((event) => event.type === "request.failed" && event.requestId === "open-no-acct")).toBeDefined();
+});
+
+test("reopening a switched session before its first turn does not warn that its record is gone", async () => {
+  const first = await open([]);
+  await first.connection.close();
+  const second = await open([], first.persistence);
+  expect(second.notes()).toEqual([]);
+});
+
+test("chat_history handoff precedes the user message, trims to argv limit, and publishes branch updates", async () => {
+  const session = await open(
+    [
+      (turn) => {
+        turn.update({ id: "c1", url: "https://cloud.example/c1" });
+        reply(turn, "done");
+        turn.update({ id: "c1", url: "https://cloud.example/c1", branch: "cloud/feat-1" });
+        return done;
+      },
+    ],
+    undefined,
+    { maxPromptBytes: 1_000 },
+  );
+  const hugeHistory = [
+    "<chat-history-summary>",
+    "Chat history from this Paseo conversation before switching from claude to grok-cloud.",
+    "",
+    ...Array.from({ length: 80 }, (_, index) => `User: earlier line ${index} ${"x".repeat(30)}`),
+    "Assistant: most recent local answer",
+    "</chat-history-summary>",
+  ].join("\n");
+  await session.send({
+    type: "session.prompt",
+    prompt: {
+      clientMessageId: "handoff-1",
+      input: {
+        type: "message",
+        content: [
+          {
+            type: "text",
+            mimeType: "text/plain",
+            title: "Chat history",
+            text: hugeHistory,
+          },
+          { type: "text", text: "Continue in the cloud" },
+        ],
+      },
+    },
+  });
+  await session.turnEnd(1);
+  const firstTurn = session.turns[0] as TurnRequest;
+  expect(Buffer.byteLength(firstTurn.prompt ?? "")).toBeLessThanOrEqual(1_000);
+  expect(firstTurn.prompt).toStartWith("<chat-history-summary>");
+  expect(firstTurn.prompt).toContain("[Earlier chat history omitted]");
+  expect(firstTurn.prompt).toContain("most recent local answer");
+  expect(firstTurn.prompt).toEndWith("\n\nContinue in the cloud");
+  expect(firstTurn.message).toBe("Continue in the cloud");
+  expect(session.saved().history[0]).toEqual({ role: "user", text: "Continue in the cloud" });
+  const lastMetrics = session.events.findLast((event) => event.type === "session.metrics");
+  expect(lastMetrics).toMatchObject({
+    metrics: expect.arrayContaining([
+      { label: "Cloud session", value: "https://cloud.example/c1" },
+      { label: "Branch", value: "cloud/feat-1" },
+    ]),
+  });
+});

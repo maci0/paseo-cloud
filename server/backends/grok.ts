@@ -1,7 +1,7 @@
 import type { ProviderModel } from "@getpaseo/plugin/server/provider";
 import { contentText, pick, record, text, todoItem, toolDetail, toolItem, type ToolStatus } from "../items";
 import { findLimit } from "../limits";
-import { assertArgument, errorLine, run } from "../process";
+import { assertArgument, errorLine, MAX_ARGUMENT_BYTES, run } from "../process";
 import { RpcClient } from "../rpc";
 import { type Backend, type Conversation, type Launch, STOP, type TurnRequest, type TurnResult } from "../types";
 
@@ -16,6 +16,7 @@ export const grok: Backend = {
   images: "follow-up",
   switchesModel: true,
   attaches: "again",
+  maxPromptBytes: MAX_ARGUMENT_BYTES,
   models,
   run: turn,
 };
