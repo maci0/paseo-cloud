@@ -38,7 +38,12 @@ export function openTerminal(launch: Launch, args: readonly string[], options: T
   ].join("; ");
   const command =
     process.platform === "darwin" ? ["-q", "/dev/null", "/bin/sh", "-c", script] : ["-qfec", script, "/dev/null"];
-  const child = spawnProcess("script", command, { cwd: options.cwd, env, stdio: "pipe" });
+  // Node's "pipe" is a socket, and the `script` of macOS refuses a socket as stdin. `cat` puts a real pipe between them.
+  const [file, fileArgs]: [string, string[]] =
+    process.platform === "darwin"
+      ? ["/bin/bash", ["-c", 'exec script "$@" < <(exec cat 2>/dev/null)', "script", ...command]]
+      : ["script", command];
+  const child = spawnProcess(file, fileArgs, { cwd: options.cwd, env, stdio: "pipe" });
   const screen = new Screen(COLUMNS, options.rows);
   let exit: number | null | undefined;
   child.stdout.setEncoding("utf8");
@@ -48,7 +53,9 @@ export function openTerminal(launch: Launch, args: readonly string[], options: T
     if (chunk.includes("\u001b[6n")) child.stdin.write("\u001b[1;1R");
     screen.write(chunk);
   });
-  child.stderr.on("data", () => {});
+  // The command's own output comes through the terminal, so this is `script` saying why it can't run.
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => screen.write(chunk));
   child.stdin.on("error", () => {});
   const closed = new Promise<void>((resolve) => {
     child.on("error", () => {
