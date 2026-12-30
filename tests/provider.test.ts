@@ -523,3 +523,97 @@ test("chat_history handoff precedes the user message, trims to argv limit, and p
     ]),
   });
 });
+
+test("retrying a failed account move carries the transcript until a new conversation is confirmed", async () => {
+  const session = await open([
+    begin("c1", "fix/one"),
+    () => ({ kind: "failed", message: "network down" }),
+    begin("c2"),
+    () => done,
+  ]);
+  await session.prompt("first");
+  expect(await session.turnEnd(1)).toMatchObject({ state: "completed" });
+  expect(await session.account("two")).toMatchObject({ type: "request.completed" });
+
+  await session.prompt("second");
+  expect(await session.turnEnd(2)).toMatchObject({ state: "failed" });
+  expect(session.turns[1]?.prompt).toContain("[user] first\n[agent] done by c1");
+  expect(session.saved().conversation).toBeNull();
+  expect(session.saved().handoffFrom).toMatchObject({
+    conversation: { id: "c1", branch: "fix/one" },
+  });
+
+  // Close and reopen to confirm handoffFrom survives a restart before retry.
+  await session.connection.close();
+  const reopened = await open([begin("c2"), () => done], session.persistence);
+  await reopened.prompt("retry");
+  expect(await reopened.turnEnd(1)).toMatchObject({ state: "completed" });
+  const retried = reopened.turns[0] as TurnRequest;
+  expect(retried.conversation).toBeNull();
+  expect(retried.prompt).toContain("[user] first\n[agent] done by c1");
+  expect(retried.prompt).toContain("`fix/one`");
+  expect(retried.prompt).toEndWith("\nretry");
+  expect(reopened.saved().conversation).toMatchObject({ id: "c2" });
+  expect(reopened.saved().handoffFrom).toBeNull();
+
+  // Subsequent messages on the confirmed conversation do not repeat the handoff.
+  await reopened.prompt("third");
+  expect(await reopened.turnEnd(2)).toMatchObject({ state: "completed" });
+  expect(reopened.turns[1]?.prompt).toBe("third");
+});
+
+test("multi-hop failover across three accounts keeps the transcript on every attempt before confirmation", async () => {
+  await writeFile(
+    join(directory, "state.json"),
+    JSON.stringify({
+      version: 1,
+      defaults: { grok: "one" },
+      accounts: ["one", "two", "three"].map((id) => ({
+        id,
+        label: id.toUpperCase(),
+        family: "grok",
+        auth: "subscription",
+        home: `/homes/${id}`,
+        signedIn: true,
+        disabled: false,
+      })),
+    }),
+  );
+  const session = await open([
+    begin("c1", "fix/multi"),
+    (turn) => {
+      reply(turn, "half way on one");
+      return { kind: "limited", message: "You've hit your usage limit.", resetsAt: Date.now() + 3_600_000 };
+    },
+    () => ({ kind: "limited", message: "You've hit your usage limit.", resetsAt: Date.now() + 3_600_000 }),
+    begin("c3"),
+    () => done,
+  ]);
+  await session.prompt("first");
+  expect(await session.turnEnd(1)).toMatchObject({ state: "completed" });
+
+  await session.prompt("second");
+  expect(await session.turnEnd(2)).toMatchObject({ state: "completed" });
+  expect(session.turns.map((turn) => turn.launch.env.GROK_HOME)).toEqual([
+    "/homes/one",
+    "/homes/one",
+    "/homes/two",
+    "/homes/three",
+  ]);
+  for (const attempt of [session.turns[2], session.turns[3]]) {
+    expect(attempt?.conversation).toBeNull();
+    expect(attempt?.prompt).toContain("[user] first\n[agent] done by c1");
+    expect(attempt?.prompt).toContain("[agent] half way on one");
+    expect(attempt?.prompt).toContain("`fix/multi`");
+    expect(attempt?.prompt).toEndWith("\nsecond");
+  }
+  expect(session.saved()).toMatchObject({
+    accountId: "three",
+    conversation: { id: "c3" },
+    handoffFrom: null,
+  });
+
+  await session.prompt("third");
+  expect(await session.turnEnd(3)).toMatchObject({ state: "completed" });
+  expect(session.turns[4]?.prompt).toBe("third");
+});

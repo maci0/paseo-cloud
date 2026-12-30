@@ -263,7 +263,7 @@ class CloudConnection implements ProviderConnection {
         ...(typeof given.environment === "string" && given.environment ? { environment: given.environment } : {}),
       },
       key: known ?? randomUUID(),
-      saved: saved ?? { conversation: null, accountId: null, turn: null, history: [] },
+      saved: saved ?? { conversation: null, accountId: null, turn: null, history: [], handoffFrom: null },
       models: [],
       accounts: [],
       turn: null,
@@ -496,11 +496,22 @@ class CloudConnection implements ProviderConnection {
       const moved = message !== null && previous !== null && account.id !== current;
       if (moved)
         this.announceMove(session, known.find((candidate) => candidate.id === current)?.label, account.label, previous);
+      const handoff =
+        moved && previous
+          ? { conversation: previous, history: earlier }
+          : session.saved.conversation === null
+            ? (session.saved.handoffFrom ?? null)
+            : null;
       const turnKey = (message === null && session.saved.turn) || `${turn.id}:${moves}`;
-      this.save(session, { accountId: account.id, turn: turnKey, ...(moved ? { conversation: null } : {}) });
+      this.save(session, {
+        accountId: account.id,
+        turn: turnKey,
+        ...(moved ? { conversation: null, handoffFrom: handoff } : {}),
+      });
 
       const rows = new Map<string, ProviderTimelineItem>();
-      const sent = message !== null && moved && previous ? handoffPrompt(message, earlier, previous) : message;
+      const sent =
+        message !== null && handoff ? handoffPrompt(message, handoff.history, handoff.conversation) : message;
       const result = await this.backend.run({
         launch: accountLaunch(family, this.launch, session.config.env, account),
         cwd: session.config.cwd,
@@ -520,10 +531,11 @@ class CloudConnection implements ProviderConnection {
         update: (conversation: Conversation) => {
           const prev = session.saved.conversation;
           const changed =
-            prev?.id !== conversation.id ||
-            prev?.url !== conversation.url ||
-            prev?.branch !== conversation.branch;
-          this.save(session, { conversation });
+            prev?.id !== conversation.id || prev?.url !== conversation.url || prev?.branch !== conversation.branch;
+          this.save(session, {
+            conversation,
+            ...(session.saved.handoffFrom ? { handoffFrom: null } : {}),
+          });
           if (changed) this.publishMetrics(session, account.label);
         },
         ask: (question) => this.ask(session, turn, question),
@@ -531,7 +543,15 @@ class CloudConnection implements ProviderConnection {
       this.closeTools(session, rows);
       const comesAgain = turn.abort.signal.reason === DETACH && this.backend.attaches === "again";
       const entries = comesAgain ? [] : [...rows.values()].flatMap((item) => entryOf(item) ?? []);
-      if (entries.length > 0) this.save(session, { history: trim([...session.saved.history, ...entries]) });
+      if (entries.length > 0) {
+        const nextHandoff = session.saved.handoffFrom
+          ? { ...session.saved.handoffFrom, history: trim([...session.saved.handoffFrom.history, ...entries]) }
+          : undefined;
+        this.save(session, {
+          history: trim([...session.saved.history, ...entries]),
+          ...(nextHandoff ? { handoffFrom: nextHandoff } : {}),
+        });
+      }
       if (result.kind !== "limited") return result;
 
       this.accounts.limited(family, account, result.resetsAt);
